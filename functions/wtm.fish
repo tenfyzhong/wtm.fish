@@ -37,7 +37,7 @@ function wtm --description "Git worktree manager with advanced features"
         case -
             __wtm_previous $argv $flags_to_pass
 
-        case prune prune-merged clean-merged
+        case prune
             __wtm_prune $argv $flags_to_pass
         case add
             __wtm_add $argv $flags_to_pass
