@@ -15,6 +15,8 @@ complete -c wtm -n __fish_use_subcommand -a rm -d "Remove worktree and branch"
 complete -c wtm -n __fish_use_subcommand -a list -d "List all worktrees"
 complete -c wtm -n __fish_use_subcommand -a ls -d "List all worktrees"
 complete -c wtm -n __fish_use_subcommand -a clean -d "Clean up stale worktrees"
+complete -c wtm -n __fish_use_subcommand -a prune -d "Remove worktrees and branches merged into main/master"
+complete -c wtm -n __fish_use_subcommand -a "-" -d "Switch to previous worktree"
 complete -c wtm -n __fish_use_subcommand -a cp -d "Copy files to another worktree"
 complete -c wtm -n __fish_use_subcommand -a diff -d "Diff files with another worktree"
 complete -c wtm -n __fish_use_subcommand -a mv -d "Move files to another worktree"
@@ -25,6 +27,7 @@ complete -c wtm -n __fish_use_subcommand -a hook -d "Run hooks on existing workt
 complete -c wtm -n __fish_use_subcommand -a help -d "Show help message"
 
 complete -c wtm -n "__fish_seen_subcommand_from open" -xa "(__wtm_git_worktree_branches --exclude-current)"
+complete -c wtm -n "__fish_seen_subcommand_from open" -xa "-" -d "Previous worktree"
 complete -c wtm -n "__fish_seen_subcommand_from open" -s h -l help -d "Show help for open command"
 
 # Options for 'add' subcommand
@@ -47,8 +50,16 @@ complete -c wtm -n "__fish_seen_subcommand_from list ls" -s h -l help -d "Show h
 # Options for 'clean' subcommand
 complete -c wtm -n "__fish_seen_subcommand_from clean" -s n -l dry-run -d "Show what would be removed"
 complete -c wtm -n "__fish_seen_subcommand_from clean" -l days -x -d "Remove worktrees older than n days"
+complete -c wtm -n "__fish_seen_subcommand_from clean" -l merged -d "Remove worktrees merged into main/master"
+complete -c wtm -n "__fish_seen_subcommand_from clean" -s f -l force -d "Force removal of worktree or branch"
+complete -c wtm -n "__fish_seen_subcommand_from clean" -s b -l base -xa "(git branch --format='%(refname:short)')" -d "Base branch (default: main)"
 complete -c wtm -n "__fish_seen_subcommand_from clean" -s h -l help -d "Show help for clean command"
 
+# Options for 'prune' subcommand
+complete -c wtm -n "__fish_seen_subcommand_from prune" -s n -l dry-run -d "Show what would be removed"
+complete -c wtm -n "__fish_seen_subcommand_from prune" -s f -l force -d "Force removal of worktree or branch"
+complete -c wtm -n "__fish_seen_subcommand_from prune" -s b -l base -xa "(git branch --format='%(refname:short)')" -d "Base branch (default: main)"
+complete -c wtm -n "__fish_seen_subcommand_from prune" -s h -l help -d "Show help for prune command"
 # Options for 'cp' subcommand
 complete -c wtm -n "__fish_seen_subcommand_from cp" -s b -l branch -xa "(__wtm_git_worktree_branches --exclude-current)" -d "Target branch"
 complete -c wtm -n "__fish_seen_subcommand_from cp" -s h -l help -d "Show help for cp command"

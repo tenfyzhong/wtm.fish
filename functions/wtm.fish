@@ -34,6 +34,11 @@ function wtm --description "Git worktree manager with advanced features"
         case open
             __wtm_open $argv $flags_to_pass
 
+        case -
+            __wtm_previous $argv $flags_to_pass
+
+        case prune prune-merged clean-merged
+            __wtm_prune $argv $flags_to_pass
         case add
             __wtm_add $argv $flags_to_pass
 
@@ -77,6 +82,44 @@ function wtm --description "Git worktree manager with advanced features"
             echo "Error: Unknown command '$cmd'" >&2
             echo "Run 'wtm --help' for usage information." >&2
             return 1
+    end
+end
+
+# Find worktree path for branch from git worktree list --porcelain
+function __wtm_get_worktree_path_for_branch -a branch
+    if test -z "$branch"
+        return 1
+    end
+    set -l cur_path ""
+    git worktree list --porcelain 2>/dev/null | while read -l key value
+        switch $key
+            case worktree
+                set cur_path $value
+            case branch
+                set -l branch_name (string replace 'refs/heads/' '' "$value")
+                if test "$branch_name" = "$branch"
+                    echo (path resolve "$cur_path")
+                    return 0
+                end
+        end
+    end
+    return 1
+end
+
+# Record previous worktree path for wtm -
+function __wtm_record_previous_worktree -a from_path to_path
+    if test -z "$from_path" -o -z "$to_path"
+        return 0
+    end
+    set -l resolved_from (path resolve "$from_path")
+    set -l resolved_to (path resolve "$to_path")
+    if test "$resolved_from" = "$resolved_to"
+        return 0
+    end
+    set -l git_common_dir (git rev-parse --git-common-dir 2>/dev/null)
+    if test -n "$git_common_dir"
+        set -l prev_file (path resolve "$git_common_dir/wtm_previous")
+        echo "$resolved_from" >"$prev_file"
     end
 end
 
@@ -567,18 +610,31 @@ end
 
 function __wtm_open_branch -a branch verbose quiet
     if test -n "$branch"
-        # Find the worktree path for the selected branch
-        set -l worktree_info (git worktree list | grep "\[$branch\]")
-        set -l worktree_path (echo $worktree_info | string split -f1 ' ')
-        set -l resolved_path (path resolve $worktree_path)
+        if test "$branch" = "-"
+            set -l flags_to_pass
+            test "$verbose" = true; and set -a flags_to_pass --verbose
+            test "$quiet" = true; and set -a flags_to_pass --quiet
+            __wtm_previous $flags_to_pass
+            return $status
+        end
 
-        if test -d "$resolved_path"
+        # Find the worktree path for the selected branch
+        set -l resolved_path (__wtm_get_worktree_path_for_branch "$branch")
+        if test -z "$resolved_path"
+            set -l worktree_info (git worktree list | grep "\[$branch\]")
+            set -l worktree_path (echo $worktree_info | string split -f1 ' ')
+            set resolved_path (path resolve $worktree_path)
+        end
+
+        if test -n "$resolved_path" -a -d "$resolved_path"
+            set -l current_dir (pwd)
+            __wtm_record_previous_worktree "$current_dir" "$resolved_path"
             cd "$resolved_path"
             test "$quiet" = false; and echo "Switched to worktree '$branch'"
             test "$verbose" = true; and echo "Path: $resolved_path"
             return 0
         else
-            echo "Error: Directory not found: $worktree_path" >&2
+            echo "Error: Directory not found for branch: $branch" >&2
             return 1
         end
     end
@@ -848,6 +904,7 @@ function __wtm_add
         end
 
         # Change to new worktree
+        __wtm_record_previous_worktree "$original_dir" "$worktree_path"
         cd "$worktree_path"
 
         # Execute hook if exists and not disabled
@@ -1167,7 +1224,7 @@ end
 # Clean up stale worktrees
 function __wtm_clean
     # Parse clean-specific options
-    argparse n/dry-run 'days=' h/help v/verbose q/quiet -- $argv
+    argparse n/dry-run 'days=' merged f/force 'b/base=' h/help v/verbose q/quiet -- $argv
     or return 1
 
     # Handle help flag
@@ -1176,6 +1233,26 @@ function __wtm_clean
         return 0
     end
 
+    if set -ql _flag_merged
+        set -l prune_args
+        if set -ql _flag_dry_run
+            set -a prune_args --dry-run
+        end
+        if set -ql _flag_force
+            set -a prune_args --force
+        end
+        if set -ql _flag_base
+            set -a prune_args --base $_flag_base
+        end
+        if set -ql _flag_verbose
+            set -a prune_args --verbose
+        end
+        if set -ql _flag_quiet
+            set -a prune_args --quiet
+        end
+        __wtm_prune $prune_args $argv
+        return $status
+    end
     set -l verbose (set -ql _flag_verbose; and echo true; or echo false)
     set -l quiet (set -ql _flag_quiet; and echo true; or echo false)
 
@@ -1282,6 +1359,250 @@ function __wtm_clean
     else
         echo "Removed $removed_count worktrees"
     end
+end
+
+# Clean up worktrees merged into main/master (or base branch)
+function __wtm_prune
+    # Parse prune-specific options
+    argparse n/dry-run f/force 'b/base=' h/help v/verbose q/quiet -- $argv
+    or return 1
+
+    # Handle help flag
+    if set -ql _flag_help
+        __wtm_prune_help
+        return 0
+    end
+
+    set -l verbose (set -ql _flag_verbose; and echo true; or echo false)
+    set -l quiet (set -ql _flag_quiet; and echo true; or echo false)
+
+    set -l dry_run (set -ql _flag_dry_run; and echo true; or echo false)
+    set -l force (set -ql _flag_force; and echo true; or echo false)
+
+    # Check if in a Git repository
+    set -l repo_root (git rev-parse --show-toplevel 2>/dev/null)
+    if test -z "$repo_root"
+        echo "Error: Not in a Git repository" >&2
+        return 1
+    end
+
+    # Determine base branch
+    set -l base_branch
+    if set -ql _flag_base
+        set base_branch $_flag_base
+    else
+        if git rev-parse --verify main &>/dev/null
+            set base_branch main
+        else if git rev-parse --verify master &>/dev/null
+            set base_branch master
+        else
+            echo "Error: No default branch (main/master) found, use -b/--base to specify" >&2
+            return 1
+        end
+    end
+
+    if not git rev-parse --verify "$base_branch" &>/dev/null
+        echo "Error: Base branch '$base_branch' does not exist" >&2
+        return 1
+    end
+
+    test "$quiet" = false; and echo "[PRUNE] Cleaning worktrees merged into '$base_branch'..."
+    test "$dry_run" = true; and test "$quiet" = false; and echo "[DRY RUN] No changes will be made"
+    test "$quiet" = false; and echo ""
+
+    # Parse worktree list porcelain format to get path and branch reliably
+    set -l worktree_paths
+    set -l worktree_branches
+    set -l cur_path ""
+
+    git worktree list --porcelain 2>/dev/null | while read -l key value
+        switch $key
+            case worktree
+                set cur_path $value
+            case branch
+                set -a worktree_paths $cur_path
+                set -a worktree_branches (string replace 'refs/heads/' '' "$value")
+        end
+    end
+
+    if test (count $worktree_paths) -eq 0
+        echo "No worktrees found" >&2
+        return 1
+    end
+
+    set -l current_branch (git branch --show-current 2>/dev/null)
+    set -l current_worktree (path resolve (git rev-parse --show-toplevel 2>/dev/null))
+    set -l removed_count 0
+
+    for i in (seq (count $worktree_paths))
+        set -l path $worktree_paths[$i]
+        set -l branch $worktree_branches[$i]
+        set -l resolved_path (path resolve "$path")
+
+        # Skip protected branches (main, master, or the base branch itself)
+        if test "$branch" = "$base_branch" -o "$branch" = main -o "$branch" = master
+            test "$verbose" = true; and echo "[SKIP] Protected branch: $branch"
+            continue
+        end
+
+        # Skip current branch or current worktree directory
+        if test "$branch" = "$current_branch" -o "$resolved_path" = "$current_worktree"
+            test "$verbose" = true; and echo "[SKIP] Current worktree/branch: $branch"
+            continue
+        end
+
+        # Check uncommitted changes
+        if test -d "$resolved_path"
+            set -l changes (git -C "$resolved_path" status --porcelain 2>/dev/null)
+            if test -n "$changes" -a "$force" = false
+                test "$verbose" = true; and echo "[SKIP] Worktree has uncommitted changes: $branch (use --force to override)"
+                continue
+            end
+        end
+
+        # Check if merged into base_branch (or origin/$base_branch if exists)
+        set -l is_merged false
+        if git merge-base --is-ancestor "$branch" "$base_branch" 2>/dev/null
+            set is_merged true
+        else if git rev-parse --verify "origin/$base_branch" &>/dev/null; and git merge-base --is-ancestor "$branch" "origin/$base_branch" 2>/dev/null
+            set is_merged true
+        end
+
+        if test "$is_merged" != true
+            test "$verbose" = true; and echo "[SKIP] Branch '$branch' is not merged into '$base_branch'"
+            continue
+        end
+
+        # It is merged and eligible for removal!
+        test "$quiet" = false; and echo "[REMOVE] Branch: $branch (merged into $base_branch)"
+        test "$quiet" = false; and echo "   Path: $resolved_path"
+
+        if test "$dry_run" = false
+            set -l remove_cmd git worktree remove "$resolved_path"
+            if test "$force" = true
+                set -a remove_cmd --force
+            end
+
+            if $remove_cmd &>/dev/null
+                # Clean up empty parent directories in wtm dir
+                set -l parent_dir (dirname "$resolved_path")
+                set -l wtm_dir (path resolve (git rev-parse --git-common-dir)/wtm)
+                while test "$parent_dir" != "$wtm_dir" -a "$parent_dir" != /
+                    if test -d "$parent_dir"; and test (count (ls "$parent_dir" 2>/dev/null)) -eq 0
+                        test "$verbose" = true; and echo "Removing empty directory: $parent_dir"
+                        rmdir "$parent_dir" 2>/dev/null
+                        set parent_dir (dirname "$parent_dir")
+                    else
+                        break
+                    end
+                end
+
+                # Delete branch
+                set -l delete_branch_cmd git branch
+                if test "$force" = true
+                    set -a delete_branch_cmd -D "$branch"
+                else
+                    set -a delete_branch_cmd -d "$branch"
+                end
+
+                if $delete_branch_cmd &>/dev/null
+                    test "$quiet" = false; and echo "         [OK] Removed worktree and deleted branch"
+                else
+                    echo "         [OK] Removed worktree (failed to delete branch '$branch')" >&2
+                end
+                set removed_count (math $removed_count + 1)
+            else
+                echo "         [FAIL] Failed to remove worktree" >&2
+            end
+        else
+            test "$quiet" = false; and echo "         [DRY] Would be removed"
+            set removed_count (math $removed_count + 1)
+        end
+        test "$quiet" = false; and echo ""
+    end
+
+    test "$quiet" = false; and echo "(string repeat -n 50 '─')"
+    if test "$dry_run" = true
+        test "$quiet" = false; and echo "Would remove $removed_count worktrees"
+    else
+        test "$quiet" = false; and echo "Removed $removed_count worktrees"
+    end
+    return 0
+end
+
+# Switch to previous worktree
+function __wtm_previous
+    argparse v/verbose q/quiet h/help -- $argv
+    or return 1
+
+    if set -ql _flag_help
+        __wtm_previous_help
+        return 0
+    end
+
+    set -l verbose (set -ql _flag_verbose; and echo true; or echo false)
+    set -l quiet (set -ql _flag_quiet; and echo true; or echo false)
+
+    # Check if in a Git repository
+    set -l git_common_dir (git rev-parse --git-common-dir 2>/dev/null)
+    if test -z "$git_common_dir"
+        echo "Error: Not in a Git repository" >&2
+        return 1
+    end
+
+    set -l prev_file (path resolve "$git_common_dir/wtm_previous")
+    if not test -f "$prev_file"
+        echo "Error: No previous worktree found" >&2
+        return 1
+    end
+
+    set -l target_path (cat "$prev_file" | string trim)
+    if test -z "$target_path"
+        echo "Error: No previous worktree found" >&2
+        return 1
+    end
+
+    set -l resolved_target (path resolve "$target_path")
+    if not test -d "$resolved_target"
+        echo "Error: Previous worktree directory not found: $resolved_target" >&2
+        return 1
+    end
+
+    # Find branch name from git worktree list
+    set -l is_valid_worktree false
+    set -l target_branch ""
+    set -l cur_path ""
+
+    git worktree list --porcelain 2>/dev/null | while read -l key value
+        switch $key
+            case worktree
+                set cur_path (path resolve "$value")
+            case branch
+                if test "$cur_path" = "$resolved_target"
+                    set is_valid_worktree true
+                    set target_branch (string replace 'refs/heads/' '' "$value")
+                    break
+                end
+            case detached
+                if test "$cur_path" = "$resolved_target"
+                    set is_valid_worktree true
+                    set target_branch "detached HEAD"
+                    break
+                end
+        end
+    end
+
+    if test "$is_valid_worktree" != true
+        echo "Error: Previous worktree is no longer a valid worktree: $resolved_target" >&2
+        return 1
+    end
+
+    set -l current_dir (pwd)
+    __wtm_record_previous_worktree "$current_dir" "$resolved_target"
+    cd "$resolved_target"
+    test "$quiet" = false; and echo "Switched to previous worktree '$target_branch'"
+    test "$verbose" = true; and echo "Path: $resolved_target"
+    return 0
 end
 
 # Initialize hook template
@@ -1414,18 +1735,22 @@ function __wtm_main
     end
 
     # Find worktree for default branch
-    set -l worktree_info (git worktree list | grep "\[$default_branch\]")
+    set -l resolved_path (__wtm_get_worktree_path_for_branch "$default_branch")
+    if test -z "$resolved_path"
+        set -l worktree_info (git worktree list | grep "\[$default_branch\]")
+        set -l worktree_path (echo $worktree_info | string split -f1 ' ')
+        set resolved_path (path resolve $worktree_path)
+    end
 
-    if test -z "$worktree_info"
+    if test -z "$resolved_path"
         echo "Error: No worktree found for branch '$default_branch'" >&2
         echo "You may need to create it with: wtm add $default_branch" >&2
         return 1
     end
 
-    set -l worktree_path (echo $worktree_info | string split -f1 ' ')
-    set -l resolved_path (path resolve $worktree_path)
-
     if test -d "$resolved_path"
+        set -l current_dir (pwd)
+        __wtm_record_previous_worktree "$current_dir" "$resolved_path"
         cd "$resolved_path"
         test "$quiet" = false; and echo "Switched to default branch '$default_branch'"
         test "$verbose" = true; and echo "Path: $resolved_path"
@@ -1444,18 +1769,19 @@ function __wtm_help
     echo ""
     echo "USAGE:"
     echo "  wtm [options]                    - Interactive worktree selection with fzf"
+    echo "  wtm -                            - Switch to previous worktree"
     echo "  wtm open <branch>                - Open existing worktree"
     echo "  wtm add <branch> [options]       - Create new branch and worktree"
     echo "  wtm remove <branch> [options]    - Remove worktree and branch"
     echo "  wtm list [options]               - List all worktrees"
     echo "  wtm clean [options]              - Clean up stale worktrees"
+    echo "  wtm prune [options]              - Remove merged worktrees and branches"
     echo "  wtm cp -b <branch> <files...>    - Copy files to another worktree"
     echo "  wtm mv -b <branch> <files...>    - Move files to another worktree"
     echo "  wtm diff -b <branch> <files...>  - Diff files with another worktree"
     echo "  wtm init                         - Create .wtm_hook.fish template"
     echo "  wtm main                         - Switch to default branch (main/master)"
     echo "  wtm hook [<branch>]              - Run hooks on existing worktrees"
-    echo ""
     echo "GLOBAL OPTIONS:"
     echo "  -h, --help                      - Show this help message"
     echo "  -v, --verbose                   - Enable verbose output"
@@ -1468,15 +1794,22 @@ function __wtm_help
     echo ""
     echo "CLEAN OPTIONS:"
     echo "  -n, --dry-run                   - Show what would be removed"
-    echo "  --days <n>                      - Remove worktrees older than n days"
+    echo "  --days <n>                      - Remove worktrees older than n days (default: 30)"
+    echo "  --merged                        - Remove worktrees merged into main/master"
     echo ""
+    echo "PRUNE OPTIONS:"
+    echo "  -b, --base <branch>             - Base branch to check merge against (default: main/master)"
+    echo "  -n, --dry-run                   - Show what would be removed"
+    echo "  -f, --force                     - Force removal of worktrees with uncommitted changes"
     echo "HOOK OPTIONS:"
     echo "  -a, --all                       - Run hooks on all worktrees"
     echo ""
     echo "EXAMPLES:"
     echo "  wtm                              - Select worktree interactively"
+    echo "  wtm -                            - Switch to previous worktree"
     echo "  wtm add feature/new-ui          - Create new feature branch"
     echo "  wtm clean --days 30             - Remove worktrees older than 30 days"
+    echo "  wtm prune                        - Remove merged worktrees and branches"
     echo "  wtm main                         - Switch to main branch"
     echo "  wtm cp -b feature/new-ui src/main.js - Copy files to another worktree"
     echo "  wtm mv -b feature/new-ui src/main.js - Move files to another worktree"
@@ -1503,6 +1836,28 @@ function __wtm_open_help
     echo "EXAMPLES:"
     echo "  wtm open                      - Interactive selection"
     echo "  wtm open feature/my-feature   - Open specific branch"
+end
+
+function __wtm_previous_help
+    echo "╭──────────────────────────────────────────────────────────╮"
+    echo "│ wtm - - Switch to previous worktree                      │"
+    echo "╰──────────────────────────────────────────────────────────╯"
+    echo ""
+    echo "USAGE:"
+    echo "  wtm - [options]"
+    echo ""
+    echo "OPTIONS:"
+    echo "  -h, --help            Show this help message"
+    echo "  -v, --verbose         Enable verbose output"
+    echo "  -q, --quiet           Suppress informational output"
+    echo ""
+    echo "DESCRIPTION:"
+    echo "  Switch to the previously visited worktree in the repository."
+    echo "  Repeatedly running 'wtm -' toggles between the two worktrees."
+    echo ""
+    echo "EXAMPLES:"
+    echo "  wtm -                         - Switch to previous worktree"
+    echo "  wtm open -                    - Switch to previous worktree"
 end
 
 # Define subcommand help functions
@@ -1578,16 +1933,50 @@ function __wtm_clean_help
     echo "OPTIONS:"
     echo "  -n, --dry-run         Show what would be removed"
     echo "  --days <n>            Remove worktrees older than n days (default: 30)"
+    echo "  --merged              Remove worktrees merged into main/master"
+    echo "  -f, --force           Force removal of worktrees with uncommitted changes"
+    echo "  -b, --base <branch>   Base branch for --merged (default: main/master)"
     echo "  -h, --help            Show this help message"
     echo ""
     echo "DESCRIPTION:"
-    echo "  Remove worktrees that haven't been modified for the specified number of days."
+    echo "  Remove worktrees that haven't been modified for the specified number of days,"
+    echo "  or remove worktrees that are already merged when --merged is specified."
     echo "  Protected branches (main/master) and current branch are never removed."
     echo ""
     echo "EXAMPLES:"
     echo "  wtm clean                       - Remove worktrees older than 30 days"
     echo "  wtm clean --days 7              - Remove worktrees older than 7 days"
+    echo "  wtm clean --merged              - Remove worktrees merged into main/master"
     echo "  wtm clean --dry-run             - Preview what would be removed"
+end
+
+function __wtm_prune_help
+    echo "╭──────────────────────────────────────────────────────────╮"
+    echo "│ wtm prune - Remove merged worktrees and branches         │"
+    echo "╰──────────────────────────────────────────────────────────╯"
+    echo ""
+    echo "USAGE:"
+    echo "  wtm prune [options]"
+    echo ""
+    echo "OPTIONS:"
+    echo "  -b, --base <branch>   Base branch to check merge against (default: main/master)"
+    echo "  -n, --dry-run         Show what would be removed"
+    echo "  -f, --force           Force removal of worktrees with uncommitted changes"
+    echo "  -h, --help            Show this help message"
+    echo "  -v, --verbose         Enable verbose output"
+    echo "  -q, --quiet           Suppress informational output"
+    echo ""
+    echo "DESCRIPTION:"
+    echo "  Remove worktrees and local branches that are already merged into the default branch"
+    echo "  (usually 'main' or 'master') or the specified base branch."
+    echo "  Protected branches (main/master) and current active worktree are never removed."
+    echo "  Worktrees with uncommitted changes are skipped unless --force is used."
+    echo ""
+    echo "EXAMPLES:"
+    echo "  wtm prune                     - Remove merged worktrees and branches"
+    echo "  wtm prune --dry-run           - Preview merged worktrees that would be removed"
+    echo "  wtm prune --base develop      - Remove worktrees merged into develop"
+    echo "  wtm prune --force             - Force remove even with uncommitted changes"
 end
 
 function __wtm_cp_help

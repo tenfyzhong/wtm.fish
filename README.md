@@ -7,9 +7,10 @@ A powerful Git worktree manager for Fish shell that makes working with multiple 
 ## Features
 
 - 🎯 **Interactive Selection** - Browse and switch between worktrees with fzf
+- ⚡ **Quick Switch** - Jump back to the previous worktree with `wtm -`
 - 🌳 **Smart Worktree Management** - Create, remove, and list worktrees with ease
 - 🔄 **File Syncing** - Optionally sync staged/modified/untracked files when creating new worktrees
-- 🧹 **Auto Cleanup** - Remove stale worktrees based on age, skipping those with uncommitted changes
+- 🧹 **Auto Cleanup & Prune** - Remove stale or merged worktrees and branches automatically
 - 🪝 **Custom Hooks** - Run project-specific (`.wtm_hook.fish`) or global (`~/.config/wtm/hook.fish`) scripts after worktree creation
 - 📝 **Rich Previews** - See worktree status, changes, and recent commits in fzf preview
 - 🎨 **Beautiful UI** - Colorful and informative terminal interface
@@ -79,6 +80,16 @@ The `open` subcommand provides similar functionality to the interactive mode but
 wtm open feature/feature-1
 ```
 
+### Switch to Previous Worktree
+
+Quickly switch back to the previously visited worktree (like `cd -` or `git switch -`):
+
+```fish
+wtm -
+```
+
+Running `wtm -` repeatedly toggles back and forth between two worktrees. `wtm open -` is also supported.
+
 ### Remove a Worktree
 
 ```fish
@@ -107,6 +118,27 @@ wtm clean
 wtm clean --days 7
 # Preview what would be removed
 wtm clean --dry-run
+```
+
+### Prune Merged Worktrees
+
+Remove all worktrees and local branches that are already merged into `main`/`master` (or a specified base branch):
+
+```fish
+# Remove worktrees and branches merged into main/master
+wtm prune
+
+# Preview what would be pruned without deleting
+wtm prune --dry-run
+
+# Remove worktrees merged into a specific branch
+wtm prune --base develop
+
+# Force removal even if worktree has uncommitted changes
+wtm prune --force
+
+# Alternatively via clean subcommand
+wtm clean --merged
 ```
 
 ### Operate Files Across Worktrees
@@ -168,18 +200,19 @@ Hooks receive these environment variables:
 | Command | Description |
 |---------|-------------|
 | `wtm` | Interactive worktree selection with fzf |
-| `wtm open [<branch>]` | Open existing worktree (interactive if no branch specified) |
+| `wtm -` | Switch to the previously visited worktree |
+| `wtm open [<branch>]` | Open existing worktree (interactive if no branch specified; accepts `-`) |
 | `wtm add <branch>` | Create new worktree. If the branch doesn't exist locally, it checks for a remote branch and creates a tracking branch if found. Otherwise, it creates a new branch. |
 | `wtm remove [<branch>]` | Remove worktree and branch |
 | `wtm list` | List all worktrees |
 | `wtm clean` | Clean up stale worktrees with no uncommitted changes |
+| `wtm prune` | Clean up worktrees and branches merged into main/master |
 | `wtm cp -b <branch> <files...>` | Copy files to another worktree |
 | `wtm mv -b <branch> <files...>` | Move files to another worktree |
 | `wtm diff -b <branch> <files...>` | Diff files with another worktree |
 | `wtm init` | Create a project-specific hook template (`.wtm_hook.fish`) |
 | `wtm main` | Switch to main/master branch |
 | `wtm hook [<branch>]` | Run hooks on existing worktrees (interactive if no branch specified) |
-
 ### Global Options
 
 - `-h, --help` - Show help message
@@ -202,6 +235,12 @@ Hooks receive these environment variables:
 - `-n, --dry-run` - Show what would be removed
 - `--days <n>` - Remove worktrees older than n days (default: 30)
 
+
+### Prune Options
+
+- `-b, --base <branch>` - Base branch to check merge against (default: main/master)
+- `-n, --dry-run` - Show what would be removed
+- `-f, --force` - Force removal of worktrees with uncommitted changes
 ### File Operation Options (`cp`, `mv`, `diff`)
 
 - `-b, --branch <branch>` - The target worktree branch.
