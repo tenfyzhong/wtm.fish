@@ -106,6 +106,52 @@ function __wtm_get_worktree_path_for_branch -a branch
     return 1
 end
 
+# Check if branch is merged into base_branch (via normal merge, squash-merge, or rebase)
+function __wtm_is_branch_merged -a branch base_branch
+    if test -z "$branch" -o -z "$base_branch"
+        return 1
+    end
+
+    # 1. Direct ancestor check (standard merge commit or fast-forward)
+    if git merge-base --is-ancestor "$branch" "$base_branch" 2>/dev/null
+        return 0
+    end
+
+    # Find merge base between base_branch and branch
+    set -l ancestor (git merge-base "$base_branch" "$branch" 2>/dev/null)
+    if test -z "$ancestor"
+        return 1
+    end
+
+    # 2. Check if branch has no file changes compared to merge base
+    set -l branch_tree (git rev-parse "$branch^{tree}" 2>/dev/null)
+    set -l ancestor_tree (git rev-parse "$ancestor^{tree}" 2>/dev/null)
+    if test -n "$branch_tree" -a "$branch_tree" = "$ancestor_tree"
+        return 0
+    end
+
+    # 3. Squash-merge check: create a synthetic commit with branch tree and ancestor as parent,
+    # then check if git cherry finds a matching patch in base_branch
+    set -l temp_commit (git commit-tree "$branch_tree" -p "$ancestor" -m "temp" 2>/dev/null)
+    if test -n "$temp_commit"
+        set -l cherry_out (git cherry "$base_branch" "$temp_commit" 2>/dev/null)
+        if string match -q -- "-*" "$cherry_out"
+            return 0
+        end
+    end
+
+    # 4. Rebase / cherry-pick check: check if all individual commits on branch are in base_branch
+    set -l cherry_commits (git cherry "$base_branch" "$branch" 2>/dev/null)
+    if test -n "$cherry_commits"
+        set -l unmerged (echo "$cherry_commits" | string match -r -- "^\+.*")
+        if test (count $unmerged) -eq 0
+            return 0
+        end
+    end
+
+    return 1
+end
+
 # Record previous worktree path for wtm -
 function __wtm_record_previous_worktree -a from_path to_path
     if test -z "$from_path" -o -z "$to_path"
@@ -1460,11 +1506,13 @@ function __wtm_prune
             end
         end
 
-        # Check if merged into base_branch (or origin/$base_branch if exists)
+        # Check if merged into base_branch (or upstream tracking branch / origin/$base_branch if exists)
         set -l is_merged false
-        if git merge-base --is-ancestor "$branch" "$base_branch" 2>/dev/null
+        if __wtm_is_branch_merged "$branch" "$base_branch"
             set is_merged true
-        else if git rev-parse --verify "origin/$base_branch" &>/dev/null; and git merge-base --is-ancestor "$branch" "origin/$base_branch" 2>/dev/null
+        else if git rev-parse --verify "$base_branch@{upstream}" &>/dev/null; and __wtm_is_branch_merged "$branch" "$base_branch@{upstream}"
+            set is_merged true
+        else if git rev-parse --verify "origin/$base_branch" &>/dev/null; and __wtm_is_branch_merged "$branch" "origin/$base_branch"
             set is_merged true
         end
 
@@ -1506,6 +1554,8 @@ function __wtm_prune
                 end
 
                 if $delete_branch_cmd &>/dev/null
+                    test "$quiet" = false; and echo "         [OK] Removed worktree and deleted branch"
+                else if test "$force" = false; and git branch -D "$branch" &>/dev/null
                     test "$quiet" = false; and echo "         [OK] Removed worktree and deleted branch"
                 else
                     echo "         [OK] Removed worktree (failed to delete branch '$branch')" >&2

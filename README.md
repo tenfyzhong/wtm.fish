@@ -122,7 +122,7 @@ wtm clean --dry-run
 
 ### Prune Merged Worktrees
 
-Remove all worktrees and local branches that are already merged into `main`/`master` (or a specified base branch):
+Remove all worktrees and local branches that are already merged into `main`/`master` (or a specified base branch), including standard merges, squash merges (e.g. Pull Requests squash-merged on GitHub/GitLab), and rebased commits:
 
 ```fish
 # Remove worktrees and branches merged into main/master
