@@ -187,3 +187,26 @@ cd $local_repo
 cd $orig_pwd
 cleanup_test_repo $local_repo
 cleanup_test_repo $origin_repo
+
+# Test separator formatting in prune and preview output
+set -l repo (setup_test_repo)
+cd $repo
+@test "wtm prune: outputs evaluated separator line instead of literal command" (
+    set -l output (wtm prune)
+    set -l literal_found (printf '%s\n' $output | string match -e '(string repeat' | wc -l | string trim)
+    set -l separator_found (printf '%s\n' $output | string match -e (string repeat -n 50 '─') | wc -l | string trim)
+    test "$literal_found" = "0" -a "$separator_found" -ge "1"
+    echo $status
+) = 0
+
+@test "__wtm_preview_worktree: outputs evaluated separator line instead of literal command" (
+    set -l wt_line "$repo [main]"
+    set -l output (__wtm_preview_worktree $wt_line)
+    set -l literal_found (printf '%s\n' $output | string match -e '(string repeat' | wc -l | string trim)
+    set -l separator_found (printf '%s\n' $output | string match -e (string repeat -n 50 '─') | wc -l | string trim)
+    test "$literal_found" = "0" -a "$separator_found" -ge "1"
+    echo $status
+) = 0
+
+cd $orig_pwd
+cleanup_test_repo $repo
