@@ -488,7 +488,7 @@ function __wtm_hook
                     echo "Hook file: $hook_file"
                     echo ""
                     echo "First 10 lines of hook file:"
-                    echo "(string repeat -n 50 "─")"
+                    echo (string repeat -n 50 "─")
                     head -10 "$hook_file" | string replace -r "^" "  "
                 else
                     echo "No hook file found"
@@ -735,7 +735,7 @@ function __wtm_preview_worktree
 
     # Changed files
     echo "  Changed Files:"
-    echo "(string repeat -n 50 '─')"
+    echo (string repeat -n 50 '─')
 
     set -l changes (git -C "$resolved_path" status --porcelain 2>/dev/null)
     if test -z "$changes"
@@ -771,7 +771,7 @@ function __wtm_preview_worktree
 
     echo ""
     echo "📜 Recent Commits:"
-    echo "(string repeat -n 50 '─')"
+    echo (string repeat -n 50 '─')
     git -C "$resolved_path" log --oneline --color=always -10 2>/dev/null | string replace -r '^' '  '
 end
 
@@ -1399,7 +1399,7 @@ function __wtm_clean
         end
     end
 
-    echo "(string repeat -n 50 '─')"
+    echo (string repeat -n 50 '─')
     if test "$dry_run" = true
         echo "Would remove $removed_count worktrees"
     else
@@ -1571,7 +1571,7 @@ function __wtm_prune
         test "$quiet" = false; and echo ""
     end
 
-    test "$quiet" = false; and echo "(string repeat -n 50 '─')"
+    test "$quiet" = false; and echo (string repeat -n 50 '─')
     if test "$dry_run" = true
         test "$quiet" = false; and echo "Would remove $removed_count worktrees"
     else
