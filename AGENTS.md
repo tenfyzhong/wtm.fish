@@ -12,6 +12,7 @@ This repository provides the `wtm` Fish shell command for managing Git worktrees
 - No build step; scripts run directly in Fish.
 - `fish -n functions/wtm.fish` checks syntax for core logic.
 - `fish -n completions/wtm.fish` checks completions syntax.
+- `fishtape tests/*.test.fish` runs the test suite.
 - `wtm --help` prints CLI usage (run inside a Git repo).
 - `wtm list` is a quick smoke test to verify worktree discovery.
 
@@ -22,8 +23,8 @@ This repository provides the `wtm` Fish shell command for managing Git worktrees
 - Prefer clear flag names in `argparse` (short + long forms).
 
 ## Testing Guidelines
-- There is no automated test suite today.
-- If adding tests, use the project’s test framework (no one-off scripts) and document how to run them in `README.md`.
+- Tests are written using `fishtape` under the `tests/` directory.
+- Run tests with `fishtape tests/*.test.fish`.
 - Use `fish -n` checks before opening a PR.
 
 ## Architecture Overview
