@@ -122,7 +122,7 @@ wtm clean --dry-run
 
 ### Prune Merged Worktrees
 
-Remove all worktrees and local branches that are already merged into `main`/`master` (or a specified base branch), including standard merges, squash merges (e.g. Pull Requests squash-merged on GitHub/GitLab), and rebased commits:
+Remove worktrees and local branches merged into `main`, `master`, or a specified base branch. Preview the selection first, especially if you use detached worktrees.
 
 ```fish
 # Remove worktrees and branches merged into main/master
@@ -140,6 +140,20 @@ wtm prune --force
 # Alternatively via clean subcommand
 wtm clean --merged
 ```
+
+`wtm prune` checks Git history and patch equivalence first. If a merge cannot be confirmed locally, it queries the base branch's upstream (or `origin` by default) once per run, following all result pages. This can find squash merges even when your local base is out of date.
+
+| Remote host | Optional tools |
+| --- | --- |
+| `github.com` or `github.*` | `gh` |
+| `gitlab.com` or `gitlab.*` | `glab` and `jq` |
+| `gitea.*` or a host listed by `gt auth status` | `gt` |
+
+Authenticate the relevant CLI for your host. If the tools are missing or a query fails, pruning uses local Git results only. Use `wtm prune --dry-run --verbose` to see skipped worktrees and lookup failures.
+
+The remote check requires a merged PR or MR targeting the selected branch whose source SHA matches the full worktree HEAD. A deleted source branch still matches. A closed but unmerged request or a request for an older commit does not qualify. Remote matches show the request number, for example `[REMOVE] Branch: feat/search (#42 merged into origin/main)`.
+
+Pruning includes detached worktrees, even outside `.git/wtm/`. Only the worktree is removed for a detached HEAD. The current worktree, `main`, `master`, and the base branch are protected. Dirty worktrees are skipped unless you pass `--force`. Remote branches are never deleted.
 
 ### Operate Files Across Worktrees
 

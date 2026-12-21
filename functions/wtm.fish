@@ -142,14 +142,60 @@ function __wtm_is_branch_merged -a branch base_branch
 
     # 4. Rebase / cherry-pick check: check if all individual commits on branch are in base_branch
     set -l cherry_commits (git cherry "$base_branch" "$branch" 2>/dev/null)
-    if test -n "$cherry_commits"
-        set -l unmerged (echo "$cherry_commits" | string match -r -- "^\+.*")
-        if test (count $unmerged) -eq 0
-            return 0
-        end
+    if test $status -eq 0; and set -q cherry_commits[1]; and not string match -q -- '+*' $cherry_commits
+        return 0
     end
 
     return 1
+end
+
+# Print merged source SHAs and request numbers. Discard all pages on failure.
+function __wtm_merged_requests -a remote base
+    set -l url (git remote get-url "$remote" 2>/dev/null)
+    or return 1
+    set -l parts (string match -rg '^(?:(?:https?|ssh)://)?(?:[^/@]+@)?([^/:]+)(?::[0-9]+)?[/:](.+?)(?:\.git)?$' -- "$url")
+    set -q parts[2]; or return 1
+    set -l host (string lower -- $parts[1])
+    set -l project $parts[2]
+    set -l target (string escape --style=url -- "$base")
+    set -l rows
+    set -l prefix '#'
+
+    switch "$host"
+        case 'github.*'
+            type -q gh; or return 1
+            set rows (gh api --hostname "$host" --paginate \
+                "repos/$project/pulls?state=closed&base=$target&per_page=100" \
+                --jq '.[] | select(.merged_at != null) | [.head.sha, .base.ref, .number] | @tsv')
+            or return 1
+        case 'gitlab.*'
+            type -q glab; and type -q jq; or return 1
+            set project (string replace -a / %2F -- (string escape --style=url -- "$project"))
+            set prefix '!'
+            set rows (glab api --hostname "$host" --paginate \
+                "projects/$project/merge_requests?state=merged&target_branch=$target&per_page=100" \
+                | jq -r '.[] | select(.state == "merged") | [.sha, .target_branch, .iid] | @tsv')
+            test "$pipestatus" = "0 0"; or return 1
+        case '*'
+            type -q gt; or return 1
+            # Self-hosted Gitea instances often have a generic host name.
+            if not string match -q 'gitea.*' -- "$host"
+                set -l hosts (gt auth status --no-input --json host --jq '.[].host' \
+                    | string replace -r '^https?://([^/:]+).*' '$1')
+                contains -- "$host" $hosts; or return 1
+            end
+            set rows (gt api --no-input --remote "$remote" --paginate \
+                'repos/{owner}/{repo}/pulls?state=closed&limit=50' \
+                --jq '.[] | select(.merged == true) | [.head.sha, .base.ref, .number] | @tsv')
+            or return 1
+    end
+
+    # Match the exact target locally even if the server ignores query filters.
+    set -l pattern '^([0-9a-f]+)\t'(string escape --style=regex -- "$base")'\t([0-9]+)$'
+    if set -q rows[1]
+        string replace -rf -- "$pattern" '$1 '$prefix'$2' $rows
+    end
+    return 0
 end
 
 # Record previous worktree path for wtm -
@@ -1456,18 +1502,49 @@ function __wtm_prune
     test "$dry_run" = true; and test "$quiet" = false; and echo "[DRY RUN] No changes will be made"
     test "$quiet" = false; and echo ""
 
-    # Parse worktree list porcelain format to get path and branch reliably
+    # Check local Git first. Only query the base's remote if a head is unresolved.
+    set -l bases "$base_branch"
+    for ref in "$base_branch@{upstream}" "origin/$base_branch"
+        if git rev-parse --verify "$ref" &>/dev/null
+            set -a bases "$ref"
+        end
+    end
+    set -l remote origin
+    set -l target
+    set -l base_ref (git rev-parse --symbolic-full-name "$base_branch")
+    switch "$base_ref"
+        case 'refs/heads/*'
+            set target (string replace 'refs/heads/' '' -- "$base_ref")
+            set -l upstream (git config --get "branch.$target.remote")
+            if test -n "$upstream"
+                set remote "$upstream"
+                set target (git config --get "branch.$target.merge" | string replace 'refs/heads/' '')
+            end
+        case 'refs/remotes/*'
+            set -l tracking (string split -m 3 / -- "$base_ref")
+            set remote "$tracking[3]"
+            set target "$tracking[4]"
+    end
+    set -l requests
+    set -l queried false
+
+    # A detached worktree has a HEAD but no local branch to delete.
     set -l worktree_paths
     set -l worktree_branches
+    set -l worktree_heads
     set -l cur_path ""
+    set -l cur_head
 
     git worktree list --porcelain 2>/dev/null | while read -l key value
         switch $key
             case worktree
                 set cur_path $value
-            case branch
-                set -a worktree_paths $cur_path
-                set -a worktree_branches (string replace 'refs/heads/' '' "$value")
+            case HEAD
+                set cur_head $value
+            case branch detached
+                set -a worktree_paths "$cur_path"
+                set -a worktree_heads "$cur_head"
+                set -a worktree_branches (string replace 'refs/heads/' '' -- "$value")
         end
     end
 
@@ -1483,17 +1560,22 @@ function __wtm_prune
     for i in (seq (count $worktree_paths))
         set -l path $worktree_paths[$i]
         set -l branch $worktree_branches[$i]
+        set -l head $worktree_heads[$i]
         set -l resolved_path (path resolve "$path")
+        set -l label "Branch: $branch"
+        if test -z "$branch"
+            set label "Detached HEAD: $head"
+        end
 
         # Skip protected branches (main, master, or the base branch itself)
-        if test "$branch" = "$base_branch" -o "$branch" = main -o "$branch" = master
+        if test -n "$branch"; and contains -- "$branch" "$base_branch" "$target" main master
             test "$verbose" = true; and echo "[SKIP] Protected branch: $branch"
             continue
         end
 
         # Skip current branch or current worktree directory
-        if test "$branch" = "$current_branch" -o "$resolved_path" = "$current_worktree"
-            test "$verbose" = true; and echo "[SKIP] Current worktree/branch: $branch"
+        if test "$resolved_path" = "$current_worktree"; or test -n "$branch" -a "$branch" = "$current_branch"
+            test "$verbose" = true; and echo "[SKIP] Current worktree: $label"
             continue
         end
 
@@ -1501,28 +1583,49 @@ function __wtm_prune
         if test -d "$resolved_path"
             set -l changes (git -C "$resolved_path" status --porcelain 2>/dev/null)
             if test -n "$changes" -a "$force" = false
-                test "$verbose" = true; and echo "[SKIP] Worktree has uncommitted changes: $branch (use --force to override)"
+                test "$verbose" = true; and echo "[SKIP] Worktree has uncommitted changes: $label (use --force to override)"
                 continue
             end
         end
 
-        # Check if merged into base_branch (or upstream tracking branch / origin/$base_branch if exists)
         set -l is_merged false
-        if __wtm_is_branch_merged "$branch" "$base_branch"
-            set is_merged true
-        else if git rev-parse --verify "$base_branch@{upstream}" &>/dev/null; and __wtm_is_branch_merged "$branch" "$base_branch@{upstream}"
-            set is_merged true
-        else if git rev-parse --verify "origin/$base_branch" &>/dev/null; and __wtm_is_branch_merged "$branch" "origin/$base_branch"
-            set is_merged true
+        for ref in $bases
+            if __wtm_is_branch_merged "$head" "$ref"
+                set is_merged true
+                break
+            end
         end
 
+        set -l reason "merged into $base_branch"
         if test "$is_merged" != true
-            test "$verbose" = true; and echo "[SKIP] Branch '$branch' is not merged into '$base_branch'"
+            if test "$queried" = false -a -n "$target"
+                set queried true
+                test "$verbose" = true; and echo "[PRUNE] Checking merged requests for $remote/$target..."
+                set requests (__wtm_merged_requests "$remote" "$target" 2>/dev/null)
+                if test $status -ne 0
+                    test "$verbose" = true; and echo "[SKIP] Cannot query merged requests for $remote/$target, using local Git only"
+                end
+            end
+            set -l request
+            if set -q requests[1]
+                set request (string match -rg "^$head (.+)\$" -- $requests)
+            end
+            if not set -q request[1]
+                test "$verbose" = true; and echo "[SKIP] $label is not merged into '$base_branch'"
+                continue
+            end
+            set reason "$request[1] merged into $remote/$target"
+        end
+
+        # A checkout or commit may have happened while waiting for the remote.
+        set -l checked_head (git -C "$resolved_path" rev-parse HEAD 2>/dev/null)
+        set -l checked_branch (git -C "$resolved_path" branch --show-current 2>/dev/null)
+        if test $status -ne 0 -o "$checked_head" != "$head" -o "$checked_branch" != "$branch"
+            test "$verbose" = true; and echo "[SKIP] Worktree changed: $resolved_path"
             continue
         end
 
-        # It is merged and eligible for removal!
-        test "$quiet" = false; and echo "[REMOVE] Branch: $branch (merged into $base_branch)"
+        test "$quiet" = false; and echo "[REMOVE] $label ($reason)"
         test "$quiet" = false; and echo "   Path: $resolved_path"
 
         if test "$dry_run" = false
@@ -1535,7 +1638,7 @@ function __wtm_prune
                 # Clean up empty parent directories in wtm dir
                 set -l parent_dir (dirname "$resolved_path")
                 set -l wtm_dir (path resolve (git rev-parse --git-common-dir)/wtm)
-                while test "$parent_dir" != "$wtm_dir" -a "$parent_dir" != /
+                while string match -q -- "$wtm_dir/*" "$parent_dir"
                     if test -d "$parent_dir"; and test (count (ls "$parent_dir" 2>/dev/null)) -eq 0
                         test "$verbose" = true; and echo "Removing empty directory: $parent_dir"
                         rmdir "$parent_dir" 2>/dev/null
@@ -1545,17 +1648,9 @@ function __wtm_prune
                     end
                 end
 
-                # Delete branch
-                set -l delete_branch_cmd git branch
-                if test "$force" = true
-                    set -a delete_branch_cmd -D "$branch"
-                else
-                    set -a delete_branch_cmd -d "$branch"
-                end
-
-                if $delete_branch_cmd &>/dev/null
-                    test "$quiet" = false; and echo "         [OK] Removed worktree and deleted branch"
-                else if test "$force" = false; and git branch -D "$branch" &>/dev/null
+                if test -z "$branch"
+                    test "$quiet" = false; and echo "         [OK] Removed detached worktree"
+                else if test "$(git rev-parse --verify "refs/heads/$branch" 2>/dev/null)" = "$head"; and git branch -D -- "$branch" &>/dev/null
                     test "$quiet" = false; and echo "         [OK] Removed worktree and deleted branch"
                 else
                     echo "         [OK] Removed worktree (failed to delete branch '$branch')" >&2
@@ -2019,6 +2114,9 @@ function __wtm_prune_help
     echo "DESCRIPTION:"
     echo "  Remove worktrees and local branches that are already merged into the default branch"
     echo "  (usually 'main' or 'master') or the specified base branch."
+    echo "  If Git cannot confirm a merge, check merged PRs/MRs by exact source HEAD"
+    echo "  using gh (GitHub), glab with jq (GitLab), or gt (Gitea)."
+    echo "  A merged detached worktree is removed without deleting a branch."
     echo "  Protected branches (main/master) and current active worktree are never removed."
     echo "  Worktrees with uncommitted changes are skipped unless --force is used."
     echo ""
