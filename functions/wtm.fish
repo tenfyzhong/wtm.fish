@@ -1453,6 +1453,19 @@ function __wtm_clean
     end
 end
 
+# Include both process working directories and files held open from elsewhere.
+function __wtm_process_paths
+    if command -q lsof
+        command lsof -nP -Fn 2>/dev/null | string replace -rf '^n(/.*)' '$1'
+        return $pipestatus[1]
+    else if test -d /proc/self/fd
+        # Inaccessible descriptors and processes that exit during the scan are normal.
+        command readlink /proc/*/cwd /proc/*/fd/* 2>/dev/null
+        return 0
+    end
+    return 1
+end
+
 # Clean up worktrees merged into main/master (or base branch)
 function __wtm_prune
     # Parse prune-specific options
@@ -1556,6 +1569,7 @@ function __wtm_prune
     set -l current_branch (git branch --show-current 2>/dev/null)
     set -l current_worktree (path resolve (git rev-parse --show-toplevel 2>/dev/null))
     set -l removed_count 0
+    set -l process_paths
 
     for i in (seq (count $worktree_paths))
         set -l path $worktree_paths[$i]
@@ -1605,6 +1619,7 @@ function __wtm_prune
                 if test $status -ne 0
                     test "$verbose" = true; and echo "[SKIP] Cannot query merged requests for $remote/$target, using local Git only"
                 end
+                set process_paths
             end
             set -l request
             if set -q requests[1]
@@ -1617,11 +1632,35 @@ function __wtm_prune
             set reason "$request[1] merged into $remote/$target"
         end
 
-        # A checkout or commit may have happened while waiting for the remote.
-        set -l checked_head (git -C "$resolved_path" rev-parse HEAD 2>/dev/null)
+        # Reuse a snapshot only for previews, and never across a remote lookup.
+        if test "$dry_run" = false; or not set -q process_paths[1]
+            set process_paths (__wtm_process_paths)
+            if test $status -ne 0; or not contains -- (pwd -P) $process_paths
+                echo "Error: Cannot check worktree activity. Install lsof or check process permissions." >&2
+                return 1
+            end
+        end
+        set -l prefix (string escape --style=regex -- "$resolved_path")
+        if string match -rq -- "^$prefix(/|\$)" $process_paths
+            test "$verbose" = true; and echo "[SKIP] Active worktree: $label ($resolved_path)"
+            continue
+        end
+
+        # A checkout, commit or lock may have happened while waiting for the remote.
+        set -l checked (git -C "$resolved_path" rev-parse --absolute-git-dir HEAD 2>/dev/null)
         set -l checked_branch (git -C "$resolved_path" branch --show-current 2>/dev/null)
-        if test $status -ne 0 -o "$checked_head" != "$head" -o "$checked_branch" != "$branch"
+        if test $status -ne 0 -o "$checked[2]" != "$head" -o "$checked_branch" != "$branch"
             test "$verbose" = true; and echo "[SKIP] Worktree changed: $resolved_path"
+            continue
+        end
+        set -l git_dir "$checked[1]"
+        if test -f "$git_dir/locked"
+            test "$verbose" = true; and echo "[SKIP] Locked worktree: $label ($resolved_path)"
+            continue
+        end
+        # A paused Git operation may have a clean checkout and no running process.
+        if path is "$git_dir"/{rebase-apply,rebase-merge,sequencer,BISECT_START,MERGE_HEAD,CHERRY_PICK_HEAD,REVERT_HEAD,index.lock,HEAD.lock}
+            test "$verbose" = true; and echo "[SKIP] Git operation in progress: $label ($resolved_path)"
             continue
         end
 
@@ -1945,7 +1984,7 @@ function __wtm_help
     echo "PRUNE OPTIONS:"
     echo "  -b, --base <branch>             - Base branch to check merge against (default: main/master)"
     echo "  -n, --dry-run                   - Show what would be removed"
-    echo "  -f, --force                     - Force removal of worktrees with uncommitted changes"
+    echo "  -f, --force                     - Allow dirty worktrees, still skip active or locked ones"
     echo "HOOK OPTIONS:"
     echo "  -a, --all                       - Run hooks on all worktrees"
     echo ""
@@ -2086,6 +2125,7 @@ function __wtm_clean_help
     echo "DESCRIPTION:"
     echo "  Remove worktrees that haven't been modified for the specified number of days,"
     echo "  or remove worktrees that are already merged when --merged is specified."
+    echo "  With --merged, active and locked worktrees are skipped even with --force."
     echo "  Protected branches (main/master) and current branch are never removed."
     echo ""
     echo "EXAMPLES:"
@@ -2117,7 +2157,10 @@ function __wtm_prune_help
     echo "  If Git cannot confirm a merge, check merged PRs/MRs by exact source HEAD"
     echo "  using gh (GitHub), glab with jq (GitLab), or gt (Gitea)."
     echo "  A merged detached worktree is removed without deleting a branch."
-    echo "  Protected branches (main/master) and current active worktree are never removed."
+    echo "  The current worktree, main, master and the base branch are protected."
+    echo "  Even with --force, skip locked worktrees and unfinished Git operations."
+    echo "  Skip worktrees where a process has its working directory or an open file."
+    echo "  Activity checks require lsof or Linux /proc."
     echo "  Worktrees with uncommitted changes are skipped unless --force is used."
     echo ""
     echo "EXAMPLES:"
