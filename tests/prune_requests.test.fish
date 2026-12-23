@@ -8,6 +8,8 @@ function gh
     jq -r $argv[(math $index + 1)] $repo/pulls.json
     if test -f $repo/advance
         git -C $repo/.git/wtm/racing commit -qm advanced --allow-empty
+        sleep 120 <$repo/.git/wtm/late/file >/dev/null &
+        set -g reader $last_pid
     end
     test ! -f $repo/fail
 end
@@ -84,6 +86,7 @@ touch fail
 ) = 0
 rm fail
 git worktree add -qb racing $root/racing $head
+git worktree add -qb late $root/late $head
 touch advance
 @test "GitHub: recheck the worktree head after a slow lookup" (
     wtm prune -q
@@ -92,6 +95,14 @@ touch advance
     echo $status
 ) = 0
 rm advance
+@test "GitHub: protect a worktree opened while waiting for the remote" (
+    test -d $root/late
+    and git show-ref --verify --quiet refs/heads/late
+    echo $status
+) = 0
+kill $reader
+wait $reader
+set -e reader
 git worktree add -qb merged-copy $root/merged-copy $head
 @test "GitHub: clean --merged removes only the merged head" (
     wtm clean --merged -q

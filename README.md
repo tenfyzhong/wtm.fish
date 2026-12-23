@@ -20,6 +20,7 @@ A powerful Git worktree manager for Fish shell that makes working with multiple 
 - Fish shell v4.0+
 - Git v2.5+ (with worktree support)
 - [fzf](https://github.com/junegunn/fzf) (for interactive selection)
+- `lsof` or Linux `/proc` with `readlink` (for checking activity before pruning)
 
 ## Installation
 
@@ -154,6 +155,15 @@ Authenticate the relevant CLI for your host. If the tools are missing or a query
 The remote check requires a merged PR or MR targeting the selected branch whose source SHA matches the full worktree HEAD. A deleted source branch still matches. A closed but unmerged request or a request for an older commit does not qualify. Remote matches show the request number, for example `[REMOVE] Branch: feat/search (#42 merged into origin/main)`.
 
 Pruning includes detached worktrees, even outside `.git/wtm/`. Only the worktree is removed for a detached HEAD. The current worktree, `main`, `master`, and the base branch are protected. Dirty worktrees are skipped unless you pass `--force`. Remote branches are never deleted.
+
+`wtm prune` and `wtm clean --merged` keep a worktree and its local branch if a visible process has its working directory or an open file anywhere inside the worktree. They also skip locked worktrees and unfinished Git operations such as a rebase or bisect. These protections apply even with `--force`. If process inspection fails, pruning stops.
+
+An agent may release all files and leave the directory between commands. To protect its worktree for the whole session, lock it explicitly and unlock it when the session ends.
+
+```fish
+git worktree lock --reason "Agent session" /path/to/worktree
+git worktree unlock /path/to/worktree
+```
 
 ### Operate Files Across Worktrees
 

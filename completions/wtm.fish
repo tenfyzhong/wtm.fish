@@ -51,13 +51,13 @@ complete -c wtm -n "__fish_seen_subcommand_from list ls" -s h -l help -d "Show h
 complete -c wtm -n "__fish_seen_subcommand_from clean" -s n -l dry-run -d "Show what would be removed"
 complete -c wtm -n "__fish_seen_subcommand_from clean" -l days -x -d "Remove worktrees older than n days"
 complete -c wtm -n "__fish_seen_subcommand_from clean" -l merged -d "Remove worktrees merged into main/master"
-complete -c wtm -n "__fish_seen_subcommand_from clean" -s f -l force -d "Force removal of worktree or branch"
+complete -c wtm -n "__fish_seen_subcommand_from clean" -s f -l force -d "Allow dirty worktrees with --merged, still skip active and locked ones"
 complete -c wtm -n "__fish_seen_subcommand_from clean" -s b -l base -xa "(git branch --format='%(refname:short)')" -d "Base branch (default: main)"
 complete -c wtm -n "__fish_seen_subcommand_from clean" -s h -l help -d "Show help for clean command"
 
 # Options for 'prune' subcommand
 complete -c wtm -n "__fish_seen_subcommand_from prune" -s n -l dry-run -d "Show what would be removed"
-complete -c wtm -n "__fish_seen_subcommand_from prune" -s f -l force -d "Force removal of worktree or branch"
+complete -c wtm -n "__fish_seen_subcommand_from prune" -s f -l force -d "Allow dirty worktrees, still skip active and locked ones"
 complete -c wtm -n "__fish_seen_subcommand_from prune" -s b -l base -xa "(git branch --format='%(refname:short)')" -d "Base branch (default: main)"
 complete -c wtm -n "__fish_seen_subcommand_from prune" -s h -l help -d "Show help for prune command"
 # Options for 'cp' subcommand
